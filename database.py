@@ -102,12 +102,23 @@ class QuestionDatabase:
                     option_c TEXT NOT NULL,
                     option_d TEXT NOT NULL,
                     correct_option INTEGER NOT NULL CHECK (correct_option BETWEEN 0 AND 3),
-                    explanation TEXT NOT NULL
+                    explanation TEXT NOT NULL,
+                    topic TEXT,
+                    difficulty TEXT,
+                    source TEXT,
+                    is_active INTEGER NOT NULL DEFAULT 1
                 )
                 """
             )
+            self._ensure_future_ready_columns(connection)
+            connection.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_questions_subject_active_id
+                ON questions (subject, is_active, id)
+                """
+            )
             question_count = connection.execute(
-                "SELECT COUNT(*) FROM questions"
+                "SELECT COUNT(*) FROM questions WHERE is_active = 1"
             ).fetchone()[0]
             if question_count == 0:
                 connection.executemany(
@@ -129,18 +140,44 @@ class QuestionDatabase:
                     ],
                 )
 
-    def get_random_question(self, subject: str) -> dict[str, Any] | None:
+    def get_random_question(
+        self,
+        subject: str,
+        excluded_ids: set[int] | None = None,
+    ) -> dict[str, Any] | None:
+        """Return a random active question not present in excluded_ids.
+
+        The query first randomizes only question IDs, then loads one complete
+        question. This keeps the question corpus in SQLite rather than in
+        application memory and avoids SQLite's bound-parameter limit when a
+        user has attempted many questions.
+        """
+        excluded = excluded_ids or set()
         with self._connect() as connection:
+            candidate_ids = connection.execute(
+                """
+                SELECT id
+                FROM questions
+                WHERE subject = ? AND is_active = 1
+                ORDER BY RANDOM()
+                """,
+                (subject,),
+            ).fetchall()
+            candidate_id = next(
+                (row["id"] for row in candidate_ids if row["id"] not in excluded),
+                None,
+            )
+            if candidate_id is None:
+                return None
+
             row = connection.execute(
                 """
                 SELECT id, subject, question, option_a, option_b, option_c, option_d,
                        correct_option, explanation
                 FROM questions
-                WHERE subject = ?
-                ORDER BY RANDOM()
-                LIMIT 1
+                WHERE id = ? AND is_active = 1
                 """,
-                (subject,),
+                (candidate_id,),
             ).fetchone()
 
         if row is None:
@@ -154,6 +191,25 @@ class QuestionDatabase:
             "correct_option": row["correct_option"],
             "explanation": row["explanation"],
         }
+
+    @staticmethod
+    def _ensure_future_ready_columns(connection: sqlite3.Connection) -> None:
+        """Add optional catalog fields when opening an older local database."""
+        existing_columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(questions)").fetchall()
+        }
+        optional_columns = {
+            "topic": "TEXT",
+            "difficulty": "TEXT",
+            "source": "TEXT",
+            "is_active": "INTEGER NOT NULL DEFAULT 1",
+        }
+        for column, definition in optional_columns.items():
+            if column not in existing_columns:
+                connection.execute(
+                    f"ALTER TABLE questions ADD COLUMN {column} {definition}"
+                )
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.path)

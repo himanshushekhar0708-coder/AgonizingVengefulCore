@@ -25,6 +25,7 @@ logging.basicConfig(
     level=logging.INFO,
 )
 logger = logging.getLogger(__name__)
+logging.getLogger("httpx").setLevel(logging.WARNING)
 
 database = QuestionDatabase()
 
@@ -110,7 +111,7 @@ def format_answer_result(
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     """Start or restart a practice session."""
     context.user_data.clear()
-    context.user_data.update(score=0, answered=0)
+    context.user_data.update(score=0, answered=0, attempted_questions={})
     await update.message.reply_text(
         "Welcome to NEET UG MCQ Practice!\n\n"
         "Choose a subject to begin:",
@@ -124,7 +125,17 @@ async def show_question(
     message,
 ) -> None:
     """Fetch and display one question, replacing the previous menu when possible."""
-    question = database.get_random_question(subject)
+    attempted_questions = context.user_data.setdefault("attempted_questions", {})
+    attempted_ids = set(attempted_questions.get(subject, []))
+    question = database.get_random_question(subject, attempted_ids)
+    started_new_round = False
+
+    if question is None and attempted_ids:
+        attempted_ids.clear()
+        attempted_questions[subject] = []
+        question = database.get_random_question(subject)
+        started_new_round = True
+
     if question is None:
         await message.edit_text(
             f"No questions are available for {subject} yet.",
@@ -136,12 +147,20 @@ async def show_question(
     context.user_data["current_question"] = question
     context.user_data["answered_current"] = False
 
+    question_text = format_question(
+        question,
+        context.user_data.get("score", 0),
+        context.user_data.get("answered", 0),
+    )
+    if started_new_round:
+        question_text = (
+            f"🔄 You completed all available {subject} questions. "
+            "Starting a new round!\n\n"
+            f"{question_text}"
+        )
+
     await message.edit_text(
-        format_question(
-            question,
-            context.user_data.get("score", 0),
-            context.user_data.get("answered", 0),
-        ),
+        question_text,
         parse_mode="HTML",
         reply_markup=question_keyboard(question),
     )
@@ -173,6 +192,12 @@ async def handle_answer(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     is_correct = selected_option == current_question["correct_option"]
     score = context.user_data.get("score", 0) + int(is_correct)
     answered = context.user_data.get("answered", 0) + 1
+    attempted_questions = context.user_data.setdefault("attempted_questions", {})
+    subject_attempted_ids = set(
+        attempted_questions.get(current_question["subject"], [])
+    )
+    subject_attempted_ids.add(current_question["id"])
+    attempted_questions[current_question["subject"]] = sorted(subject_attempted_ids)
     context.user_data.update(
         score=score,
         answered=answered,
