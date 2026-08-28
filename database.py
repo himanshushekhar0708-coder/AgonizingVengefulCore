@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import random
 import sqlite3
 from pathlib import Path
 from typing import Any
 
 
 DATABASE_PATH = Path(__file__).with_name("neet_practice.db")
+RANDOM_ID_BATCH_SIZE = 128
 
 SAMPLE_QUESTIONS = [
     {
@@ -140,10 +142,13 @@ class QuestionDatabase:
             )
             connection.execute(
                 """
-                CREATE INDEX IF NOT EXISTS idx_questions_custom_filters
-                ON questions (subject, chapter, topic, is_active)
+                CREATE INDEX IF NOT EXISTS idx_questions_subject_active_chapter_topic_id
+                ON questions (subject, is_active, chapter, topic, id)
                 """
             )
+            # The old index had is_active after the hierarchy columns, which
+            # made the frequent active-question lookups less selective.
+            connection.execute("DROP INDEX IF EXISTS idx_questions_custom_filters")
             self._backfill_sample_metadata(connection)
             question_count = connection.execute(
                 "SELECT COUNT(*) FROM questions WHERE is_active = 1"
@@ -177,26 +182,46 @@ class QuestionDatabase:
     ) -> dict[str, Any] | None:
         """Return a random active question not present in excluded_ids.
 
-        The query first randomizes only question IDs, then loads one complete
-        question. This keeps the question corpus in SQLite rather than in
-        application memory and avoids SQLite's bound-parameter limit when a
-        user has attempted many questions.
+        Start at a random indexed position and inspect small ID batches. This
+        avoids sorting or loading an entire subject into memory while retaining
+        the existing no-repeat behavior.
         """
         excluded = excluded_ids or set()
         with self._connect() as connection:
-            candidate_ids = connection.execute(
+            total_questions = connection.execute(
                 """
-                SELECT id
+                SELECT COUNT(*)
                 FROM questions
                 WHERE subject = ? AND is_active = 1
-                ORDER BY RANDOM()
                 """,
                 (subject,),
-            ).fetchall()
-            candidate_id = next(
-                (row["id"] for row in candidate_ids if row["id"] not in excluded),
-                None,
-            )
+            ).fetchone()[0]
+            if total_questions == 0:
+                return None
+
+            start_offset = random.randrange(total_questions)
+            candidate_id = None
+            for offset, batch_size in self._random_offset_batches(
+                total_questions,
+                start_offset,
+            ):
+                candidate_ids = connection.execute(
+                    """
+                    SELECT id
+                    FROM questions
+                    WHERE subject = ? AND is_active = 1
+                    ORDER BY id
+                    LIMIT ? OFFSET ?
+                    """,
+                    (subject, batch_size, offset),
+                ).fetchall()
+                available_ids = [
+                    row["id"] for row in candidate_ids if row["id"] not in excluded
+                ]
+                if available_ids:
+                    candidate_id = random.choice(available_ids)
+                    break
+
             if candidate_id is None:
                 return None
 
@@ -254,22 +279,62 @@ class QuestionDatabase:
         if not topics or limit <= 0:
             return []
 
+        topics = list(dict.fromkeys(topics))
         placeholders = ", ".join("?" for _ in topics)
-        parameters = [subject, chapter, *topics, limit]
+        filter_parameters = [subject, chapter, *topics]
         with self._connect() as connection:
-            rows = connection.execute(
+            total_questions = connection.execute(
                 f"""
-                SELECT id, subject, question, option_a, option_b, option_c, option_d,
-                       correct_option, explanation, chapter, topic
+                SELECT COUNT(*)
                 FROM questions
                 WHERE subject = ? AND chapter = ? AND is_active = 1
                   AND topic IN ({placeholders})
-                ORDER BY RANDOM()
-                LIMIT ?
                 """,
-                parameters,
-            ).fetchall()
-        return [self._row_to_question(row) for row in rows]
+                filter_parameters,
+            ).fetchone()[0]
+            sample_size = min(limit, total_questions)
+            if sample_size == 0:
+                return []
+
+            # Random offsets use the hierarchy index without building a
+            # temporary B-tree for ORDER BY RANDOM(). The requested test size
+            # is capped at 50 by the bot, so this remains bounded as the bank
+            # grows.
+            offsets = random.sample(range(total_questions), sample_size)
+            rows = [
+                connection.execute(
+                    f"""
+                    SELECT id, subject, question, option_a, option_b, option_c, option_d,
+                           correct_option, explanation, chapter, topic
+                    FROM questions
+                    WHERE subject = ? AND chapter = ? AND is_active = 1
+                      AND topic IN ({placeholders})
+                    ORDER BY id
+                    LIMIT 1 OFFSET ?
+                    """,
+                    [*filter_parameters, offset],
+                ).fetchone()
+                for offset in offsets
+            ]
+        return [self._row_to_question(row) for row in rows if row is not None]
+
+    @staticmethod
+    def _random_offset_batches(
+        total_rows: int,
+        start_offset: int,
+    ):
+        """Yield non-overlapping batches, wrapping at the end of the index."""
+        offset = start_offset
+        while offset < total_rows:
+            batch_size = min(RANDOM_ID_BATCH_SIZE, total_rows - offset)
+            yield offset, batch_size
+            offset += batch_size
+
+        offset = 0
+        while offset < start_offset:
+            batch_size = min(RANDOM_ID_BATCH_SIZE, start_offset - offset)
+            yield offset, batch_size
+            offset += batch_size
 
     @staticmethod
     def _ensure_future_ready_columns(connection: sqlite3.Connection) -> None:
@@ -326,4 +391,6 @@ class QuestionDatabase:
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.path)
         connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA busy_timeout = 5000")
+        connection.execute("PRAGMA journal_mode = WAL")
         return connection
