@@ -10,6 +10,10 @@ Physics, Chemistry, and Biology.
 - Each question has four inline answer buttons.
 - The bot shows the result, correct answer when needed, and an explanation.
 - A session score is kept in memory for each Telegram user.
+- Custom Test lets users choose a subject, chapter, one or more topics, and a
+  test size of 10, 20, 30, or 50 questions.
+- Custom Tests include skip tracking, a final percentage, and a question-wise
+  review.
 
 ## Run locally
 
