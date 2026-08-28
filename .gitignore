@@ -11,4 +11,6 @@ wheels/
 
 # Local bot data and secrets
 neet_practice.db
+neet_practice.db-shm
+neet_practice.db-wal
 .env
