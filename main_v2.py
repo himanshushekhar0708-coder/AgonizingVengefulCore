@@ -12,8 +12,6 @@ from telegram.ext import (
     CallbackQueryHandler,
     CommandHandler,
     ContextTypes,
-    MessageHandler,
-    filters,
 )
 
 from database import QuestionDatabase
@@ -24,7 +22,6 @@ SUBJECTS = ("Physics", "Chemistry", "Biology")
 OPTION_LABELS = ("A", "B", "C", "D")
 CUSTOM_TEST_COUNTS = (5, 10, 20, 30, 50)
 CUSTOM_DIFFICULTIES = ("Easy", "Medium", "Hard", "Mixed")
-TIMER_PRESETS = (5, 10, 15, 20, 30)  # minutes
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -495,13 +492,36 @@ async def show_custom_summary(
         await message.reply_text(review_chunk)
 
 
-async def start(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+async def start(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE
+) -> None:
     """Start or restart a practice session."""
     context.user_data.clear()
-    context.user_data.update(score=0, answered=0, attempted_questions={})
+
+    context.user_data.update({
+        "score": 0,
+        "answered": 0,
+        "attempted_questions": {}
+    })
+
+    welcome_text = (
+        "🧬 <b>NEET UG MCQ PRACTICE</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n\n"
+        "🎯 Practice smart. Improve daily.\n\n"
+        "📚 Choose your subject to begin:\n\n"
+        "⚛️ Physics\n"
+        "🧪 Chemistry\n"
+        "🧬 Biology\n\n"
+        "💡 Answer questions, track your progress "
+        "and strengthen your NEET preparation.\n\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "🚀 <b>Let's begin your NEET journey!</b>"
+    )
+
     await update.message.reply_text(
-        "Welcome to NEET UG MCQ Practice!\n\n"
-        "Choose a subject to begin:",
+        welcome_text,
+        parse_mode="HTML",
         reply_markup=subject_keyboard(),
     )
 
