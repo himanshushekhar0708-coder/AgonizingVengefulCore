@@ -20,6 +20,9 @@ SAMPLE_QUESTIONS = [
         "options": ["2 m/s²", "4 m/s²", "5 m/s²", "8 m/s²"],
         "correct_option": 1,
         "explanation": "Using a = (v − u) / t = (30 − 10) / 5 = 4 m/s².",
+        "difficulty": "Medium",
+        "source": "MCQ",
+        "year": None,
     },
     {
         "subject": "Physics",
@@ -29,6 +32,9 @@ SAMPLE_QUESTIONS = [
         "options": ["Volt", "Ohm", "Coulomb", "Ampere"],
         "correct_option": 2,
         "explanation": "Electric charge is measured in coulombs (C).",
+        "difficulty": "Easy",
+        "source": "MCQ",
+        "year": None,
     },
     {
         "subject": "Physics",
@@ -38,6 +44,9 @@ SAMPLE_QUESTIONS = [
         "options": ["First power", "Second power", "Third power", "Square root"],
         "correct_option": 1,
         "explanation": "Kinetic energy is KE = ½mv², so it is proportional to v².",
+        "difficulty": "Medium",
+        "source": "PYQ",
+        "year": 2022,
     },
     {
         "subject": "Chemistry",
@@ -47,6 +56,9 @@ SAMPLE_QUESTIONS = [
         "options": ["0", "5", "7", "14"],
         "correct_option": 2,
         "explanation": "At 25°C, a neutral solution has equal H⁺ and OH⁻ concentrations and a pH of 7.",
+        "difficulty": "Easy",
+        "source": "NCERT",
+        "year": None,
     },
     {
         "subject": "Chemistry",
@@ -56,6 +68,9 @@ SAMPLE_QUESTIONS = [
         "options": ["Oxygen", "Hydrogen", "Carbon dioxide", "Nitrogen"],
         "correct_option": 2,
         "explanation": "Acid + metal carbonate produces salt, water, and carbon dioxide.",
+        "difficulty": "Easy",
+        "source": "NCERT",
+        "year": None,
     },
     {
         "subject": "Chemistry",
@@ -65,6 +80,9 @@ SAMPLE_QUESTIONS = [
         "options": ["Neutrons", "Protons", "Nucleons", "Isotopes"],
         "correct_option": 1,
         "explanation": "The atomic number is the number of protons in the nucleus.",
+        "difficulty": "Easy",
+        "source": "MCQ",
+        "year": None,
     },
     {
         "subject": "Biology",
@@ -74,6 +92,9 @@ SAMPLE_QUESTIONS = [
         "options": ["Nucleus", "Ribosome", "Mitochondrion", "Golgi apparatus"],
         "correct_option": 2,
         "explanation": "Mitochondria produce most of the cell's ATP through cellular respiration.",
+        "difficulty": "Easy",
+        "source": "NCERT",
+        "year": None,
     },
     {
         "subject": "Biology",
@@ -83,6 +104,9 @@ SAMPLE_QUESTIONS = [
         "options": ["Cell", "Gene", "Tissue", "Chromosome"],
         "correct_option": 1,
         "explanation": "A gene is the basic unit of heredity and carries information for a trait.",
+        "difficulty": "Easy",
+        "source": "MCQ",
+        "year": None,
     },
     {
         "subject": "Biology",
@@ -92,6 +116,9 @@ SAMPLE_QUESTIONS = [
         "options": ["Carotene", "Xanthophyll", "Chlorophyll", "Anthocyanin"],
         "correct_option": 2,
         "explanation": "Chlorophyll absorbs light for photosynthesis and reflects green light.",
+        "difficulty": "Easy",
+        "source": "PYQ",
+        "year": 2021,
     },
     {
         "subject": "Biology",
@@ -101,6 +128,9 @@ SAMPLE_QUESTIONS = [
         "options": ["Trachea", "Bronchi", "Alveoli", "Diaphragm"],
         "correct_option": 2,
         "explanation": "Tiny air sacs called alveoli provide the surface for oxygen and carbon dioxide exchange.",
+        "difficulty": "Medium",
+        "source": "PYQ",
+        "year": 2023,
     },
 ]
 
@@ -146,6 +176,18 @@ class QuestionDatabase:
                 ON questions (subject, is_active, chapter, topic, id)
                 """
             )
+            connection.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_questions_source_difficulty_year
+                ON questions (source, difficulty, year, is_active)
+                """
+            )
+            connection.execute(
+                """
+                CREATE INDEX IF NOT EXISTS idx_questions_year
+                ON questions (year, is_active)
+                """
+            )
             # The old index had is_active after the hierarchy columns, which
             # made the frequent active-question lookups less selective.
             connection.execute("DROP INDEX IF EXISTS idx_questions_custom_filters")
@@ -158,8 +200,8 @@ class QuestionDatabase:
                     """
                     INSERT INTO questions (
                         subject, chapter, topic, question, option_a, option_b,
-                        option_c, option_d, correct_option, explanation
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        option_c, option_d, correct_option, explanation, difficulty, source, year
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     [
                         (
@@ -170,6 +212,9 @@ class QuestionDatabase:
                             *item["options"],
                             item["correct_option"],
                             item["explanation"],
+                            item.get("difficulty"),
+                            item.get("source"),
+                            item.get("year"),
                         )
                         for item in SAMPLE_QUESTIONS
                     ],
@@ -228,7 +273,7 @@ class QuestionDatabase:
             row = connection.execute(
                 """
                 SELECT id, subject, question, option_a, option_b, option_c, option_d,
-                       correct_option, explanation, chapter, topic
+                       correct_option, explanation, chapter, topic, source, year, difficulty
                 FROM questions
                 WHERE id = ? AND is_active = 1
                 """,
@@ -268,27 +313,102 @@ class QuestionDatabase:
             ).fetchall()
         return [row["topic"] for row in rows]
 
+    def get_sources(self) -> list[str]:
+        """Get all available question sources."""
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT DISTINCT source
+                FROM questions
+                WHERE is_active = 1 AND source IS NOT NULL AND TRIM(source) <> ''
+                ORDER BY source
+                """
+            ).fetchall()
+        return [row["source"] for row in rows]
+
+    def get_difficulties(self) -> list[str]:
+        """Get all available difficulty levels."""
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT DISTINCT difficulty
+                FROM questions
+                WHERE is_active = 1 AND difficulty IS NOT NULL AND TRIM(difficulty) <> ''
+                ORDER BY difficulty
+                """
+            ).fetchall()
+        return [row["difficulty"] for row in rows]
+
+    def get_pyq_years(self) -> list[int]:
+        """Get all available PYQ years."""
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT DISTINCT year
+                FROM questions
+                WHERE is_active = 1 AND source = 'PYQ' AND year IS NOT NULL
+                ORDER BY year DESC
+                """
+            ).fetchall()
+        return [row["year"] for row in rows]
+
     def get_questions_for_test(
         self,
-        subject: str,
-        chapter: str,
+        subjects: list[str],
+        chapters: list[str],
         topics: list[str],
         limit: int,
+        sources: list[str] | None = None,
+        years: list[int] | None = None,
+        difficulties: list[str] | None = None,
     ) -> list[dict[str, Any]]:
-        """Return a random test-sized sample from the selected catalog slice."""
-        if not topics or limit <= 0:
+        """Return a random test-sized sample from the selected catalog slice.
+        
+        Filters by subjects, chapters, topics, and optionally by sources, years, and difficulties.
+        """
+        if not subjects or not chapters or not topics or limit <= 0:
             return []
 
+        subjects = list(dict.fromkeys(subjects))
+        chapters = list(dict.fromkeys(chapters))
         topics = list(dict.fromkeys(topics))
-        placeholders = ", ".join("?" for _ in topics)
-        filter_parameters = [subject, chapter, *topics]
+        sources = list(dict.fromkeys(sources or []))
+        years = list(dict.fromkeys(years or []))
+        difficulties = list(dict.fromkeys(difficulties or []))
+
+        subject_placeholders = ", ".join("?" for _ in subjects)
+        chapter_placeholders = ", ".join("?" for _ in chapters)
+        topic_placeholders = ", ".join("?" for _ in topics)
+        
+        filter_parameters = [*subjects, *chapters, *topics]
+        where_clause = f"""
+            WHERE subject IN ({subject_placeholders})
+              AND chapter IN ({chapter_placeholders})
+              AND topic IN ({topic_placeholders})
+              AND is_active = 1
+        """
+        
+        if sources:
+            source_placeholders = ", ".join("?" for _ in sources)
+            where_clause += f" AND source IN ({source_placeholders})"
+            filter_parameters.extend(sources)
+        
+        if years:
+            year_placeholders = ", ".join("?" for _ in years)
+            where_clause += f" AND year IN ({year_placeholders})"
+            filter_parameters.extend(years)
+        
+        if difficulties:
+            difficulty_placeholders = ", ".join("?" for _ in difficulties)
+            where_clause += f" AND difficulty IN ({difficulty_placeholders})"
+            filter_parameters.extend(difficulties)
+
         with self._connect() as connection:
             total_questions = connection.execute(
                 f"""
                 SELECT COUNT(*)
                 FROM questions
-                WHERE subject = ? AND chapter = ? AND is_active = 1
-                  AND topic IN ({placeholders})
+                {where_clause}
                 """,
                 filter_parameters,
             ).fetchone()[0]
@@ -305,10 +425,9 @@ class QuestionDatabase:
                 connection.execute(
                     f"""
                     SELECT id, subject, question, option_a, option_b, option_c, option_d,
-                           correct_option, explanation, chapter, topic
+                           correct_option, explanation, chapter, topic, source, year, difficulty
                     FROM questions
-                    WHERE subject = ? AND chapter = ? AND is_active = 1
-                      AND topic IN ({placeholders})
+                    {where_clause}
                     ORDER BY id
                     LIMIT 1 OFFSET ?
                     """,
@@ -348,6 +467,7 @@ class QuestionDatabase:
             "topic": "TEXT",
             "difficulty": "TEXT",
             "source": "TEXT",
+            "year": "INTEGER",
             "is_active": "INTEGER NOT NULL DEFAULT 1",
         }
         for column, definition in optional_columns.items():
@@ -363,13 +483,16 @@ class QuestionDatabase:
             connection.execute(
                 """
                 UPDATE questions
-                SET chapter = ?, topic = ?
+                SET chapter = ?, topic = ?, difficulty = ?, source = ?, year = ?
                 WHERE subject = ? AND question = ?
-                  AND (chapter IS NULL OR topic IS NULL)
+                  AND (chapter IS NULL OR topic IS NULL OR difficulty IS NULL OR source IS NULL)
                 """,
                 (
                     item["chapter"],
                     item["topic"],
+                    item.get("difficulty"),
+                    item.get("source"),
+                    item.get("year"),
                     item["subject"],
                     item["question"],
                 ),
@@ -386,6 +509,9 @@ class QuestionDatabase:
             "options": [row["option_a"], row["option_b"], row["option_c"], row["option_d"]],
             "correct_option": row["correct_option"],
             "explanation": row["explanation"],
+            "source": row["source"],
+            "year": row["year"],
+            "difficulty": row["difficulty"],
         }
 
     def _connect(self) -> sqlite3.Connection:
