@@ -138,7 +138,7 @@ def custom_pyq_years_keyboard(years: list[int]) -> InlineKeyboardMarkup:
                 callback_data=f"custom:pyq_year:{year}",
             )
         ])
-    keyboard.append([InlineKeyboardButton("✅ Done selecting years", callback_data="custom:pyq_done")])
+    keyboard.append([InlineKeyboardButton("✅ Done", callback_data="custom:pyq_done")])
     keyboard.append([InlineKeyboardButton("⬅️ Back", callback_data="custom:back:source")])
     return InlineKeyboardMarkup(keyboard)
 
@@ -184,7 +184,7 @@ def custom_count_keyboard() -> InlineKeyboardMarkup:
             ],
             [
                 InlineKeyboardButton(
-                    "⏱ Custom Count",
+                    "🔢 Custom",
                     callback_data="custom:custom_count",
                 )
             ],
@@ -222,14 +222,27 @@ def next_question_keyboard(subject: str) -> InlineKeyboardMarkup:
 def custom_question_keyboard(
     question: dict,
     question_index: int,
+    total_questions: int,
 ) -> InlineKeyboardMarkup:
     keyboard = [list(row) for row in question_keyboard(question).inline_keyboard]
     keyboard.append(
         [
             InlineKeyboardButton(
-                "⏭ Skip Question",
+                "🧹 Clear",
+                callback_data=f"custom:clear:{question_index}",
+            ),
+            InlineKeyboardButton(
+                "⏭ Skip",
                 callback_data=f"custom:skip:{question_index}",
-            )
+            ),
+        ]
+    )
+    keyboard.append(
+        [
+            InlineKeyboardButton(
+                "⬅️ Back",
+                callback_data=f"custom:back:menu",
+            ),
         ]
     )
     return InlineKeyboardMarkup(keyboard)
@@ -239,7 +252,7 @@ def custom_action_keyboard(
     is_last_question: bool,
     question_index: int,
 ) -> InlineKeyboardMarkup:
-    label = "📊 View Final Result" if is_last_question else "➡️ Next Question"
+    label = "📊 View Result" if is_last_question else "➡️ Next"
     action = "finish" if is_last_question else "next"
     return InlineKeyboardMarkup(
         [
@@ -248,7 +261,13 @@ def custom_action_keyboard(
                     label,
                     callback_data=f"custom:{action}:{question_index}",
                 )
-            ]
+            ],
+            [
+                InlineKeyboardButton(
+                    "⬅️ Back to Menu",
+                    callback_data=f"custom:back:menu",
+                ),
+            ],
         ]
     )
 
@@ -273,15 +292,15 @@ def format_answer_result(
     score: int,
     answered: int,
 ) -> str:
-    result = "✅ Correct!" if is_correct else "❌ Wrong!"
+    result = "✅ <b>CORRECT!</b>" if is_correct else "❌ <b>WRONG!</b>"
     correct_answer = question["options"][question["correct_option"]]
     selected_answer = question["options"][selected_option]
     answer_line = (
-        f"You chose: {OPTION_LABELS[selected_option]}. {selected_answer}\n"
+        f"<b>Your answer:</b> {OPTION_LABELS[selected_option]}. {selected_answer}\n"
     )
     if not is_correct:
         answer_line += (
-            f"Correct answer: {OPTION_LABELS[question['correct_option']]}. "
+            f"<b>Correct answer:</b> {OPTION_LABELS[question['correct_option']]}. "
             f"{correct_answer}\n"
         )
 
@@ -290,7 +309,7 @@ def format_answer_result(
         f"📚 {question['subject']}\n\n"
         f"<b>{question['question']}</b>\n\n"
         f"{answer_line}\n"
-        f"💡 Explanation: {question['explanation']}\n\n"
+        f"💡 <b>Explanation:</b> {question['explanation']}\n\n"
         f"Score: {score}/{answered}"
     )
 
@@ -331,14 +350,11 @@ def format_custom_question(question: dict, custom_test: dict) -> str:
     timer_str = f"⏱ {format_time(time_remaining)}" if time_remaining >= 0 else ""
     
     return (
-        f"📝 Custom Test · Question {question_number} of {total_questions} {timer_str}\n"
-        f"Chapter(s): {', '.join(custom_test['chapters'])}\n"
+        f"📝 Q{question_number}/{total_questions} {timer_str}\n"
+        f"Chapters: {', '.join(custom_test['chapters'])}\n"
         f"Topics: {selected_topics}\n\n"
-        f"Questions in test: {total_questions} "
-        f"(requested: {custom_test['requested_count']})\n\n"
         f"{format_question(question, correct, len(custom_test['results']))}\n\n"
-        f"✅ Correct: {correct}  ❌ Incorrect: {incorrect}  "
-        f"⏭ Unanswered: {unanswered}"
+        f"✅ {correct}  ❌ {incorrect}  ⏭ {unanswered}"
     )
 
 
@@ -353,14 +369,13 @@ def format_custom_skip_result(
     timer_str = f"\n⏱ Time remaining: {format_time(time_remaining)}" if time_remaining >= 0 else ""
     
     return (
-        f"⏭ Question skipped.{timer_str}\n\n"
+        f"⏭ <b>Question Skipped</b>{timer_str}\n\n"
         f"📚 {question['subject']}\n\n"
         f"<b>{question['question']}</b>\n\n"
-        f"Correct answer: {OPTION_LABELS[question['correct_option']]}. "
+        f"<b>Correct answer:</b> {OPTION_LABELS[question['correct_option']]}. "
         f"{correct_answer}\n"
-        f"💡 Explanation: {question['explanation']}\n\n"
-        f"✅ Correct: {correct}  ❌ Incorrect: {incorrect}  "
-        f"⏭ Unanswered: {unanswered}"
+        f"💡 <b>Explanation:</b> {question['explanation']}\n\n"
+        f"✅ {correct}  ❌ {incorrect}  ⏭ {unanswered}"
     )
 
 
@@ -525,7 +540,6 @@ async def start(
         reply_markup=subject_keyboard(),
     )
 
-
 async def show_custom_question(
     context: ContextTypes.DEFAULT_TYPE,
     message,
@@ -542,14 +556,23 @@ async def show_custom_question(
     question = custom_test["questions"][custom_test["current_index"]]
     context.user_data["current_question"] = question
     context.user_data["answered_current"] = False
-    await message.edit_text(
-        format_custom_question(question, custom_test),
-        parse_mode="HTML",
-        reply_markup=custom_question_keyboard(
-            question,
-            custom_test["current_index"],
-        ),
+    
+    text = format_custom_question(question, custom_test)
+    markup = custom_question_keyboard(
+        question,
+        custom_test["current_index"],
+        len(custom_test["questions"]),
     )
+    
+    try:
+        await message.edit_text(
+            text,
+            parse_mode="HTML",
+            reply_markup=markup,
+        )
+    except Exception as e:
+        if "not modified" not in str(e).lower():
+            raise
 
 
 async def handle_custom_answer(
@@ -676,7 +699,7 @@ async def handle_custom_callback(
             "selected_pyq_years": set(),
         }
         await query.edit_message_text(
-            "📝 Custom Test\n\nChoose subject(s):",
+            "� Select Subjects\n\nChoose one or more:",
             reply_markup=custom_subject_keyboard(set()),
         )
         return
@@ -696,7 +719,7 @@ async def handle_custom_callback(
             )
         elif destination == "subjects":
             await query.edit_message_text(
-                "📝 Custom Test\n\nChoose subject(s):",
+                "� Select Subjects\n\nChoose one or more:",
                 reply_markup=custom_subject_keyboard(
                     set(setup.get("selected_subject_indices", []))
                 ),
@@ -706,7 +729,7 @@ async def handle_custom_callback(
             selected_subject_indices = setup.get("selected_subject_indices", [])
             subject_names = [SUBJECTS[i] for i in selected_subject_indices]
             await query.edit_message_text(
-                f"📝 Custom Test · {', '.join(subject_names)}\n\nChoose chapter(s):",
+                f"📖 Select Chapters\n\n{', '.join(subject_names)}",
                 reply_markup=custom_chapters_keyboard(
                     setup.get("chapters", []),
                     set(setup.get("selected_chapter_indices", [])),
@@ -717,8 +740,7 @@ async def handle_custom_callback(
             selected_chapter_indices = setup.get("selected_chapter_indices", [])
             chapter_names = [chapters[i] for i in selected_chapter_indices]
             await query.edit_message_text(
-                f"📝 Custom Test · {', '.join(chapter_names)}\n\n"
-                "Choose topic(s):",
+                f"📚 Select Topics\n\n{', '.join(chapter_names)}",
                 reply_markup=custom_topic_keyboard(
                     setup.get("topics", []),
                     set(setup.get("selected_topic_indices", [])),
@@ -726,17 +748,25 @@ async def handle_custom_callback(
             )
         elif destination == "source":
             await query.edit_message_text(
-                "📝 Custom Test\n\nChoose question source:",
+                "🎯 Question Source\n\nChoose one:",
                 reply_markup=custom_source_keyboard(),
             )
         elif destination == "pyq":
-            await query.edit_message_text(
-                "📝 Custom Test · PYQ\n\nSelect years (optional):",
-                reply_markup=custom_pyq_years_keyboard(setup.get("pyq_years", [])),
-            )
+            # Only show pyq years if we actually showed it before
+            if setup.get("showed_pyq_step", False):
+                await query.edit_message_text(
+                    "📅 PYQ Years\n\nSelect years (optional - leave empty for all):",
+                    reply_markup=custom_pyq_years_keyboard(setup.get("pyq_years", [])),
+                )
+            else:
+                # If we didn't show pyq, go back to source instead
+                await query.edit_message_text(
+                    "🎯 Question Source\n\nChoose question source:",
+                    reply_markup=custom_source_keyboard(),
+                )
         elif destination == "difficulty":
             await query.edit_message_text(
-                "📝 Custom Test\n\nChoose difficulty level(s):",
+                "⚙️ Difficulty Level\n\nChoose one or more:",
                 reply_markup=custom_difficulty_keyboard(
                     set(setup.get("selected_difficulty_indices", []))
                 ),
@@ -792,7 +822,7 @@ async def handle_custom_callback(
         await query.answer()
         subject_names = ", ".join(setup["subjects"])
         await query.edit_message_text(
-            f"📝 Custom Test · {subject_names}\n\nChoose chapter(s):",
+            f"� Select Chapters\n\n{subject_names}",
             reply_markup=custom_chapters_keyboard(all_chapters, set()),
         )
         return
@@ -851,7 +881,7 @@ async def handle_custom_callback(
         await query.answer()
         chapter_names = ", ".join(selected_chapters)
         await query.edit_message_text(
-            f"📝 Custom Test · {chapter_names}\n\nChoose topic(s):",
+            f"� Select Topics\n\n{chapter_names}",
             reply_markup=custom_topic_keyboard(all_topics, set()),
         )
         return
@@ -894,7 +924,7 @@ async def handle_custom_callback(
         
         await query.answer()
         await query.edit_message_text(
-            "📝 Custom Test\n\nChoose question source:",
+            "🎯 Question Source\n\nChoose one:",
             reply_markup=custom_source_keyboard(),
         )
         return
@@ -914,19 +944,22 @@ async def handle_custom_callback(
             if pyq_years:
                 setup["pyq_years"] = pyq_years
                 setup["selected_pyq_years"] = set()
+                setup["showed_pyq_step"] = True
                 await query.edit_message_text(
-                    "📝 Custom Test · PYQ\n\nSelect years (optional - leave empty for all):",
+                    "📅 PYQ Years\n\nSelect years (optional - leave empty for all):",
                     reply_markup=custom_pyq_years_keyboard(pyq_years),
                 )
             else:
                 setup["selected_pyq_years"] = set()
+                setup["showed_pyq_step"] = False
                 await query.edit_message_text(
-                    "📝 Custom Test\n\nChoose difficulty level(s):",
+                    "⚙️ Difficulty Level\n\nChoose difficulty level(s):",
                     reply_markup=custom_difficulty_keyboard(set()),
                 )
         else:
+            setup["showed_pyq_step"] = False
             await query.edit_message_text(
-                "📝 Custom Test\n\nChoose difficulty level(s):",
+                "⚙️ Difficulty Level\n\nChoose difficulty level(s):",
                 reply_markup=custom_difficulty_keyboard(set()),
             )
         return
@@ -951,7 +984,7 @@ async def handle_custom_callback(
         setup = context.user_data.get("custom_setup", {})
         await query.answer()
         await query.edit_message_text(
-            "📝 Custom Test\n\nChoose difficulty level(s):",
+            "⚙️ Difficulty Level\n\nChoose difficulty level(s):",
             reply_markup=custom_difficulty_keyboard(set()),
         )
         return
@@ -991,7 +1024,7 @@ async def handle_custom_callback(
         
         await query.answer()
         await query.edit_message_text(
-            "📝 Custom Test\n\nHow many questions would you like?",
+            "� Question Count\n\nHow many questions?",
             reply_markup=custom_count_keyboard(),
         )
         return
@@ -1086,6 +1119,31 @@ async def handle_custom_callback(
             await query.answer("Invalid question.", show_alert=True)
             return
         await handle_custom_skip(update, context, question_index)
+        return
+
+    if action == "clear":
+        try:
+            question_index = int(parts[2])
+        except (IndexError, ValueError):
+            await query.answer("Invalid question.", show_alert=True)
+            return
+        
+        custom_test = context.user_data.get("custom_test")
+        current_question = context.user_data.get("current_question")
+        
+        if (
+            custom_test is None
+            or custom_test.get("completed", False)
+            or current_question is None
+            or custom_test.get("current_index") != question_index
+            or not context.user_data.get("answered_current", False)
+        ):
+            await query.answer("No answer to clear.", show_alert=True)
+            return
+        
+        await query.answer("Answer cleared!")
+        context.user_data["answered_current"] = False
+        await show_custom_question(context, query.message)
         return
 
     if action == "next":
