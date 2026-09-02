@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import time
@@ -22,6 +23,9 @@ SUBJECTS = ("Physics", "Chemistry", "Biology")
 OPTION_LABELS = ("A", "B", "C", "D")
 CUSTOM_TEST_COUNTS = (5, 10, 20, 30, 50)
 CUSTOM_DIFFICULTIES = ("Easy", "Medium", "Hard", "Mixed")
+TEST_MODES = ("FULL_SYLLABUS", "SUBJECT_WISE", "CHAPTER_WISE", "CUSTOM")
+NEET_SCORING = {"correct": 4, "incorrect": -1, "unanswered": 0}
+DEFAULT_QUESTION_TIMER = 120  # seconds per question for timed mode
 
 logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
@@ -34,16 +38,53 @@ database = QuestionDatabase()
 
 
 def subject_keyboard() -> InlineKeyboardMarkup:
-    """Build the main menu with the existing subjects and Custom Test."""
+    """Build the main menu with practice subjects, Advanced Test, and Custom Test."""
     keyboard = [
-        [
-            InlineKeyboardButton(subject, callback_data=f"subject:{subject}")
-        ]
+        [InlineKeyboardButton("📚 Practice", callback_data="mode:practice")]
+    ]
+    keyboard.extend([
+        [InlineKeyboardButton(subject, callback_data=f"subject:{subject}")]
+        for subject in SUBJECTS
+    ])
+    keyboard.append([InlineKeyboardButton("🎯 Advanced Test", callback_data="mode:advanced")])
+    keyboard.append([InlineKeyboardButton("📝 Custom Test", callback_data="custom:start")])
+    return InlineKeyboardMarkup(keyboard)
+
+
+def advanced_test_keyboard() -> InlineKeyboardMarkup:
+    """Menu for advanced test modes."""
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🌐 Full Syllabus", callback_data="advanced:full_syllabus")],
+        [InlineKeyboardButton("📚 Subject-wise", callback_data="advanced:subject_wise")],
+        [InlineKeyboardButton("📖 Chapter-wise", callback_data="advanced:chapter_wise")],
+        [InlineKeyboardButton("⬅️ Back", callback_data="back:main")],
+    ])
+
+
+def advanced_subject_keyboard() -> InlineKeyboardMarkup:
+    """Select subject for subject-wise or chapter-wise test."""
+    keyboard = [
+        [InlineKeyboardButton(f"📚 {subject}", callback_data=f"advanced:subject:{subject}")]
         for subject in SUBJECTS
     ]
-    keyboard.append(
-        [InlineKeyboardButton("📝 Custom Test", callback_data="custom:start")]
-    )
+    keyboard.append([InlineKeyboardButton("⬅️ Back", callback_data="back:main")])
+    return InlineKeyboardMarkup(keyboard)
+
+
+def advanced_chapter_keyboard(subject: str) -> InlineKeyboardMarkup:
+    """Select chapter for chapter-wise test."""
+    chapters = database.get_chapters(subject)
+    if not chapters:
+        return InlineKeyboardMarkup([
+            [InlineKeyboardButton("❌ No chapters", callback_data="back:main")],
+            [InlineKeyboardButton("⬅️ Back", callback_data="back:main")],
+        ])
+    
+    keyboard = [
+        [InlineKeyboardButton(f"📖 {chapter}", callback_data=f"advanced:chapter:{subject}:{chapter}")]
+        for chapter in chapters
+    ]
+    keyboard.append([InlineKeyboardButton("⬅️ Back", callback_data="back:main")])
     return InlineKeyboardMarkup(keyboard)
 
 
@@ -223,28 +264,27 @@ def custom_question_keyboard(
     question: dict,
     question_index: int,
     total_questions: int,
+    can_go_back: bool = True,
 ) -> InlineKeyboardMarkup:
     keyboard = [list(row) for row in question_keyboard(question).inline_keyboard]
-    keyboard.append(
-        [
-            InlineKeyboardButton(
-                "🧹 Clear",
-                callback_data=f"custom:clear:{question_index}",
-            ),
-            InlineKeyboardButton(
-                "⏭ Skip",
-                callback_data=f"custom:skip:{question_index}",
-            ),
-        ]
-    )
-    keyboard.append(
-        [
-            InlineKeyboardButton(
-                "⬅️ Back",
-                callback_data=f"custom:back:menu",
-            ),
-        ]
-    )
+    
+    nav_buttons = []
+    if can_go_back and question_index > 0:
+        nav_buttons.append(InlineKeyboardButton("⬅️ Previous", callback_data=f"custom:prev:{question_index}"))
+    nav_buttons.extend([
+        InlineKeyboardButton("🧹 Clear", callback_data=f"custom:clear:{question_index}"),
+        InlineKeyboardButton("⏭️ Skip", callback_data=f"custom:skip:{question_index}"),
+    ])
+    keyboard.append(nav_buttons)
+    
+    bottom_buttons = []
+    if question_index > 0:
+        bottom_buttons.append(InlineKeyboardButton("⬅️ Back", callback_data="custom:back:menu"))
+    if not bottom_buttons:
+        keyboard.append([InlineKeyboardButton("⬅️ Back", callback_data="custom:back:menu")])
+    else:
+        keyboard.append(bottom_buttons)
+    
     return InlineKeyboardMarkup(keyboard)
 
 
@@ -524,10 +564,10 @@ async def start(
         "🧬 <b>NEET UG MCQ PRACTICE</b>\n"
         "━━━━━━━━━━━━━━━━━━\n\n"
         "🎯 Practice smart. Improve daily.\n\n"
-        "📚 Choose your subject to begin:\n\n"
-        "⚛️ Physics\n"
-        "🧪 Chemistry\n"
-        "🧬 Biology\n\n"
+        "<b>Choose your mode:</b>\n"
+        "📚 Practice - Subject-wise questions\n"
+        "🎯 Advanced - Full tests by subject/chapter\n"
+        "📝 Custom - Build your own test\n\n"
         "💡 Answer questions, track your progress "
         "and strengthen your NEET preparation.\n\n"
         "━━━━━━━━━━━━━━━━━━\n"
@@ -1146,6 +1186,27 @@ async def handle_custom_callback(
         await show_custom_question(context, query.message)
         return
 
+    if action == "prev":
+        custom_test = context.user_data.get("custom_test")
+        try:
+            question_index = int(parts[2])
+        except (IndexError, ValueError):
+            await query.answer("This question is no longer active.", show_alert=True)
+            return
+        if (
+            custom_test is None
+            or custom_test.get("completed", False)
+            or custom_test.get("current_index") != question_index
+            or question_index == 0
+        ):
+            await query.answer("Cannot go to previous question.", show_alert=True)
+            return
+        await query.answer()
+        custom_test["current_index"] -= 1
+        context.user_data["answered_current"] = False
+        await show_custom_question(context, query.message)
+        return
+
     if action == "next":
         custom_test = context.user_data.get("custom_test")
         try:
@@ -1187,6 +1248,488 @@ async def handle_custom_callback(
         return
 
     await query.answer("Unknown Custom Test action.", show_alert=True)
+
+
+async def handle_mode_callback(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> None:
+    """Handle mode selection (Practice, Advanced, Custom)."""
+    query = update.callback_query
+    parts = query.data.split(":")
+    mode = parts[1] if len(parts) > 1 else ""
+    
+    if mode == "practice":
+        await query.answer()
+        await query.edit_message_text(
+            "📚 <b>Practice Mode</b>\n\nSelect a subject to practice:",
+            parse_mode="HTML",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton(f"⚛️ {subject}", callback_data=f"subject:{subject}")]
+                for subject in SUBJECTS
+            ] + [[InlineKeyboardButton("⬅️ Back", callback_data="back:main")]]),
+        )
+    elif mode == "advanced":
+        await query.answer()
+        await query.edit_message_text(
+            "🎯 <b>Advanced Test</b>\n\nChoose a test type:",
+            parse_mode="HTML",
+            reply_markup=advanced_test_keyboard(),
+        )
+
+
+async def handle_advanced_callback(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> None:
+    """Handle all advanced test mode callbacks."""
+    query = update.callback_query
+    parts = query.data.split(":")
+    action = parts[1] if len(parts) > 1 else ""
+    
+    # Mode selection actions
+    if action == "full_syllabus":
+        await query.answer()
+        context.user_data["advanced_test"] = {
+            "mode": "full_syllabus",
+            "subjects": list(SUBJECTS),
+            "chapters": [],
+            "topics": [],
+            "questions": [],
+            "current_index": 0,
+            "results": [],
+            "completed": False,
+            "start_time": time.time(),
+        }
+        
+        # Fetch all questions for all subjects and chapters
+        all_questions = []
+        for subject in SUBJECTS:
+            chapters = database.get_chapters(subject)
+            for chapter in chapters:
+                topics = database.get_topics(subject, chapter)
+                questions = database.get_questions_for_test(
+                    subjects=[subject],
+                    chapters=[chapter],
+                    topics=topics,
+                    limit=1000,  # Large number to get all
+                )
+                all_questions.extend(questions)
+        
+        if not all_questions:
+            await query.answer("No questions available.", show_alert=True)
+            return
+        
+        # Limit to first 50 for practical testing
+        context.user_data["advanced_test"]["questions"] = all_questions[:50]
+        await show_advanced_question(context, query.message)
+    
+    elif action == "subject_wise":
+        await query.answer()
+        await query.edit_message_text(
+            "📚 <b>Subject-wise Test</b>\n\nSelect a subject:",
+            parse_mode="HTML",
+            reply_markup=advanced_subject_keyboard(),
+        )
+    
+    elif action == "chapter_wise":
+        await query.answer()
+        await query.edit_message_text(
+            "📖 <b>Chapter-wise Test</b>\n\nSelect a subject:",
+            parse_mode="HTML",
+            reply_markup=advanced_subject_keyboard(),
+        )
+    
+    elif action == "subject":
+        # For subject-wise test
+        subject = parts[2] if len(parts) > 2 else ""
+        if subject not in SUBJECTS:
+            await query.answer("Invalid subject.", show_alert=True)
+            return
+        
+        await query.answer()
+        context.user_data["advanced_test"] = {
+            "mode": "subject_wise",
+            "subjects": [subject],
+            "chapters": [],
+            "topics": [],
+            "questions": [],
+            "current_index": 0,
+            "results": [],
+            "completed": False,
+            "start_time": time.time(),
+        }
+        
+        # Fetch all questions for this subject
+        chapters = database.get_chapters(subject)
+        all_questions = []
+        for chapter in chapters:
+            topics = database.get_topics(subject, chapter)
+            questions = database.get_questions_for_test(
+                subjects=[subject],
+                chapters=[chapter],
+                topics=topics,
+                limit=1000,
+            )
+            all_questions.extend(questions)
+        
+        if not all_questions:
+            await query.answer("No questions available for this subject.", show_alert=True)
+            return
+        
+        # Limit to first 50
+        context.user_data["advanced_test"]["questions"] = all_questions[:50]
+        await show_advanced_question(context, query.message)
+    
+    elif action == "chapter":
+        # For chapter-wise test
+        subject = parts[2] if len(parts) > 2 else ""
+        chapter = parts[3] if len(parts) > 3 else ""
+        
+        if subject not in SUBJECTS:
+            await query.answer("Invalid subject.", show_alert=True)
+            return
+        
+        await query.answer()
+        context.user_data["advanced_test"] = {
+            "mode": "chapter_wise",
+            "subjects": [subject],
+            "chapters": [chapter],
+            "topics": [],
+            "questions": [],
+            "current_index": 0,
+            "results": [],
+            "completed": False,
+            "start_time": time.time(),
+        }
+        
+        # Fetch all questions for this chapter
+        topics = database.get_topics(subject, chapter)
+        questions = database.get_questions_for_test(
+            subjects=[subject],
+            chapters=[chapter],
+            topics=topics,
+            limit=1000,
+        )
+        
+        if not questions:
+            await query.answer("No questions available for this chapter.", show_alert=True)
+            return
+        
+        # Limit to first 50
+        context.user_data["advanced_test"]["questions"] = questions[:50]
+        await show_advanced_question(context, query.message)
+    
+    # Answer and navigation actions in advanced test
+    elif action == "answer":
+        question_id = int(parts[2])
+        selected_option = int(parts[3])
+        advanced_test = context.user_data.get("advanced_test")
+        current_question = context.user_data.get("current_question")
+        
+        if (
+            advanced_test is None
+            or advanced_test.get("completed", False)
+            or current_question is None
+            or current_question["id"] != question_id
+            or context.user_data.get("answered_current", False)
+        ):
+            await query.answer("This question is no longer active.", show_alert=True)
+            return
+        
+        await query.answer()
+        is_correct = selected_option == current_question["correct_option"]
+        
+        result = {
+            "question_id": question_id,
+            "selected_option": selected_option,
+            "status": "correct" if is_correct else "incorrect",
+        }
+        advanced_test["results"].append(result)
+        context.user_data["answered_current"] = True
+        
+        # Show result
+        text = (
+            f"Q{advanced_test['current_index'] + 1}/{len(advanced_test['questions'])}\n\n"
+            f"{'✅ <b>CORRECT!</b>' if is_correct else '❌ <b>WRONG!</b>'}\n\n"
+            f"Your answer: {OPTION_LABELS[selected_option]}\n"
+            f"Correct: {OPTION_LABELS[current_question['correct_option']]}\n\n"
+            f"<b>Explanation:</b>\n{current_question.get('explanation', 'N/A')}"
+        )
+        
+        keyboard = []
+        if advanced_test["current_index"] < len(advanced_test["questions"]) - 1:
+            keyboard.append([InlineKeyboardButton("➡️ Next", callback_data=f"advanced:next:{advanced_test['current_index']}")])
+        else:
+            keyboard.append([InlineKeyboardButton("📊 Finish", callback_data=f"advanced:finish:{advanced_test['current_index']}")])
+        keyboard.append([InlineKeyboardButton("🏠 Menu", callback_data="back:main")])
+        
+        await query.edit_message_text(text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(keyboard))
+    
+    elif action == "skip":
+        question_index = int(parts[2])
+        advanced_test = context.user_data.get("advanced_test")
+        
+        if advanced_test is None or advanced_test.get("current_index") != question_index:
+            await query.answer("This question is no longer active.", show_alert=True)
+            return
+        
+        await query.answer()
+        
+        result = {
+            "question_id": advanced_test["questions"][question_index]["id"],
+            "selected_option": None,
+            "status": "unanswered",
+        }
+        advanced_test["results"].append(result)
+        advanced_test["current_index"] += 1
+        context.user_data["answered_current"] = False
+        
+        if advanced_test["current_index"] >= len(advanced_test["questions"]):
+            await show_advanced_summary(context, query.message)
+        else:
+            await show_advanced_question(context, query.message)
+    
+    elif action == "clear":
+        question_index = int(parts[2])
+        advanced_test = context.user_data.get("advanced_test")
+        
+        if (
+            advanced_test is None
+            or advanced_test.get("current_index") != question_index
+            or not context.user_data.get("answered_current", False)
+        ):
+            await query.answer("No answer to clear.", show_alert=True)
+            return
+        
+        await query.answer("Answer cleared!")
+        context.user_data["answered_current"] = False
+        await show_advanced_question(context, query.message)
+    
+    elif action == "prev":
+        question_index = int(parts[2])
+        advanced_test = context.user_data.get("advanced_test")
+        
+        if (
+            advanced_test is None
+            or advanced_test.get("current_index") != question_index
+            or question_index == 0
+        ):
+            await query.answer("Cannot go to previous question.", show_alert=True)
+            return
+        
+        await query.answer()
+        advanced_test["current_index"] -= 1
+        context.user_data["answered_current"] = False
+        await show_advanced_question(context, query.message)
+    
+    elif action == "next":
+        question_index = int(parts[2])
+        advanced_test = context.user_data.get("advanced_test")
+        
+        if (
+            advanced_test is None
+            or advanced_test.get("current_index") != question_index
+            or not context.user_data.get("answered_current", False)
+        ):
+            await query.answer("Answer the current question first.", show_alert=True)
+            return
+        
+        await query.answer()
+        advanced_test["current_index"] += 1
+        context.user_data["answered_current"] = False
+        
+        if advanced_test["current_index"] >= len(advanced_test["questions"]):
+            await show_advanced_summary(context, query.message)
+        else:
+            await show_advanced_question(context, query.message)
+    
+    elif action == "finish":
+        advanced_test = context.user_data.get("advanced_test")
+        if advanced_test is None:
+            await query.answer("Test is no longer active.", show_alert=True)
+            return
+        
+        await query.answer()
+        await show_advanced_summary(context, query.message)
+    
+    elif action == "review":
+        await query.answer()
+        context.user_data["review_index"] = 0
+        await show_advanced_review(context, query.message, 0)
+    
+    elif action == "review_next":
+        review_index = context.user_data.get("review_index", 0) + 1
+        await query.answer()
+        await show_advanced_review(context, query.message, review_index)
+    
+    elif action == "review_prev":
+        review_index = max(0, context.user_data.get("review_index", 0) - 1)
+        await query.answer()
+        await show_advanced_review(context, query.message, review_index)
+    
+    else:
+        await query.answer("Unknown advanced test action.", show_alert=True)
+
+
+async def show_advanced_question(
+    context: ContextTypes.DEFAULT_TYPE,
+    message,
+) -> None:
+    """Display the current advanced test question."""
+    advanced_test = context.user_data.get("advanced_test")
+    if not advanced_test:
+        return
+    
+    if advanced_test.get("current_index") >= len(advanced_test.get("questions", [])):
+        await show_advanced_summary(context, message)
+        return
+    
+    question = advanced_test["questions"][advanced_test["current_index"]]
+    context.user_data["current_question"] = question
+    context.user_data["answered_current"] = False
+    
+    question_number = advanced_test["current_index"] + 1
+    total_questions = len(advanced_test["questions"])
+    
+    text = (
+        f"📝 Q{question_number}/{total_questions}\n"
+        f"Mode: {advanced_test['mode'].replace('_', ' ').title()}\n\n"
+        f"<b>{question['question']}</b>\n\n"
+        + "\n".join(
+            f"{OPTION_LABELS[i]}. {option}"
+            for i, option in enumerate(question["options"])
+        )
+    )
+    
+    keyboard = [
+        [InlineKeyboardButton(
+            f"{OPTION_LABELS[i]}. {option}",
+            callback_data=f"advanced:answer:{question['id']}:{i}",
+        )]
+        for i, option in enumerate(question["options"])
+    ]
+    
+    nav_buttons = []
+    if advanced_test["current_index"] > 0:
+        nav_buttons.append(InlineKeyboardButton(
+            "⬅️ Previous",
+            callback_data=f"advanced:prev:{advanced_test['current_index']}"
+        ))
+    nav_buttons.extend([
+        InlineKeyboardButton("⏭️ Skip", callback_data=f"advanced:skip:{advanced_test['current_index']}"),
+        InlineKeyboardButton("🧹 Clear", callback_data=f"advanced:clear:{advanced_test['current_index']}"),
+    ])
+    keyboard.append(nav_buttons)
+    
+    keyboard.append([InlineKeyboardButton("🏠 Menu", callback_data="back:main")])
+    
+    try:
+        await message.edit_text(text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(keyboard))
+    except Exception as e:
+        if "not modified" not in str(e).lower():
+            raise
+
+
+async def show_advanced_summary(
+    context: ContextTypes.DEFAULT_TYPE,
+    message,
+) -> None:
+    """Display test results for advanced test."""
+    advanced_test = context.user_data.get("advanced_test")
+    if not advanced_test:
+        return
+    
+    results = advanced_test.get("results", [])
+    questions = advanced_test.get("questions", [])
+    
+    correct = sum(1 for r in results if r.get("status") == "correct")
+    incorrect = sum(1 for r in results if r.get("status") == "incorrect")
+    unanswered = sum(1 for r in results if r.get("status") == "unanswered")
+    total_attempted = correct + incorrect
+    
+    # NEET-style scoring
+    score = correct * NEET_SCORING["correct"] + incorrect * NEET_SCORING["incorrect"]
+    max_score = len(questions) * NEET_SCORING["correct"]
+    percentage = (score / max_score * 100) if max_score > 0 else 0
+    
+    end_time = time.time()
+    duration = int(end_time - advanced_test.get("start_time", end_time))
+    
+    text = (
+        f"📊 <b>Test Complete!</b>\n\n"
+        f"Mode: {advanced_test['mode'].replace('_', ' ').title()}\n\n"
+        f"<b>Results:</b>\n"
+        f"✅ Correct: {correct}\n"
+        f"❌ Incorrect: {incorrect}\n"
+        f"⏭️ Unanswered: {unanswered}\n"
+        f"📝 Attempted: {total_attempted}\n"
+        f"🎯 Total: {len(questions)}\n\n"
+        f"<b>Score:</b>\n"
+        f"Points: {score}/{max_score}\n"
+        f"Percentage: {percentage:.1f}%\n"
+        f"Time: {duration//60}:{duration%60:02d}\n"
+    )
+    
+    keyboard = [
+        [InlineKeyboardButton("🔍 Review", callback_data="advanced:review")],
+        [InlineKeyboardButton("🏠 Main Menu", callback_data="back:main")],
+    ]
+    
+    await message.edit_text(text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(keyboard))
+
+
+async def show_advanced_review(
+    context: ContextTypes.DEFAULT_TYPE,
+    message,
+    question_index: int = 0,
+) -> None:
+    """Display review mode for advanced test."""
+    advanced_test = context.user_data.get("advanced_test")
+    if not advanced_test:
+        return
+    
+    if question_index >= len(advanced_test.get("questions", [])):
+        question_index = 0
+    
+    question = advanced_test["questions"][question_index]
+    result = advanced_test.get("results", [{}])[question_index] if question_index < len(advanced_test.get("results", [])) else {}
+    
+    selected_option = result.get("selected_option")
+    status = result.get("status", "unanswered")
+    
+    text = (
+        f"🔍 <b>Review - Q{question_index + 1}/{len(advanced_test['questions'])}</b>\n\n"
+        f"<b>Question:</b>\n{question['question']}\n\n"
+        f"<b>Your Answer:</b> {OPTION_LABELS[selected_option] if selected_option is not None else 'Unanswered'}\n"
+        f"<b>Correct Answer:</b> {OPTION_LABELS[question['correct_option']]}\n"
+        f"<b>Status:</b> {status.upper()}\n\n"
+    )
+    
+    if question.get("explanation"):
+        text += f"<b>Explanation:</b>\n{question['explanation']}\n\n"
+    
+    if question.get("source") or question.get("year"):
+        text += "<b>Info:</b>\n"
+        if question.get("source"):
+            text += f"Source: {question['source']}\n"
+        if question.get("year"):
+            text += f"Year: {question['year']}\n"
+    
+    keyboard = []
+    if question_index > 0:
+        keyboard.append([InlineKeyboardButton("⬅️ Previous", callback_data=f"advanced:review_prev")])
+    if question_index < len(advanced_test["questions"]) - 1:
+        keyboard.append([InlineKeyboardButton("➡️ Next", callback_data=f"advanced:review_next")])
+    keyboard.append([InlineKeyboardButton("📊 Back to Results", callback_data="back:main")])
+    
+    try:
+        await message.edit_text(text, parse_mode="HTML", reply_markup=InlineKeyboardMarkup(keyboard))
+    except Exception as e:
+        if "not modified" not in str(e).lower():
+            raise
+    
+    context.user_data["review_index"] = question_index
 
 
 async def show_question(
@@ -1291,6 +1834,34 @@ async def handle_answer(update: Update, context: ContextTypes.DEFAULT_TYPE) -> N
     )
 
 
+async def handle_back(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+) -> None:
+    """Handle back navigation."""
+    query = update.callback_query
+    parts = query.data.split(":")
+    destination = parts[1] if len(parts) > 1 else "main"
+    
+    await query.answer()
+    
+    # Clear all test states
+    context.user_data.pop("custom_test", None)
+    context.user_data.pop("advanced_test", None)
+    context.user_data.pop("current_question", None)
+    context.user_data.pop("answered_current", None)
+    context.user_data.pop("review_index", None)
+    
+    if destination == "main":
+        await query.edit_message_text(
+            "🧬 <b>NEET UG MCQ PRACTICE</b>\n━━━━━━━━━━━━━━━━━━\n\n"
+            "🎯 Practice smart. Improve daily.\n\n"
+            "Choose your mode:",
+            parse_mode="HTML",
+            reply_markup=subject_keyboard(),
+        )
+
+
 async def handle_next(update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
     query = update.callback_query
     await query.answer()
@@ -1301,7 +1872,10 @@ async def handle_next(update: Update, context: ContextTypes.DEFAULT_TYPE) -> Non
 def build_application(token: str) -> Application:
     application = Application.builder().token(token).build()
     application.add_handler(CommandHandler("start", start))
+    application.add_handler(CallbackQueryHandler(handle_back, pattern=r"^back:"))
+    application.add_handler(CallbackQueryHandler(handle_mode_callback, pattern=r"^mode:"))
     application.add_handler(CallbackQueryHandler(handle_custom_callback, pattern=r"^custom:"))
+    application.add_handler(CallbackQueryHandler(handle_advanced_callback, pattern=r"^advanced:"))
     application.add_handler(CallbackQueryHandler(handle_subject, pattern=r"^subject:"))
     application.add_handler(CallbackQueryHandler(handle_answer, pattern=r"^answer:"))
     application.add_handler(CallbackQueryHandler(handle_next, pattern=r"^next:"))
